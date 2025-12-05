@@ -1,6 +1,9 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 OUTPUT=cointypes.go
+
+# Track seen constant names to ensure uniqueness
+declare -A SEEN_CONST
 
 cat >${OUTPUT} <<EOSTART
 // Copyright © 2019 Weald Technology Trading
@@ -21,32 +24,38 @@ package slip44
 const (
 EOSTART
 
-while read line
-do
-  # Ensure this is a real line
-  echo $line | egrep -q '^[0-9].*\|..*\|..*\|..*$'
-  if [[ $? -ne 0 ]]; then
-    continue
+# Process SLIP-0044 data using awk for efficiency
+while IFS='|' read -r ID SYMBOL COIN; do
+  CONST_NAME="${COIN}"
+  
+  # If this constant name is already used, try adding the symbol
+  if [[ -n "${SEEN_CONST[$CONST_NAME]}" ]]; then
+    if [[ -n "$SYMBOL" ]]; then
+      CONST_NAME="${COIN}_${SYMBOL}"
+    fi
   fi
-
-  # Fetch the required items
-  ID=$(echo "${line}" |awk -F'|' '{print $1}' | sed -e 's/^ *//' -e 's/ *$//')
-  COIN=$(echo "${line}" |awk -F'|' '{print $4}' | sed -e 's/^ *//' -e 's/ *$//')
-
-  # Tidy up the ID
-  ID=`echo $ID | sed -e 's/[^0-9]//g'`
-  # Tidy up the coin
-  COIN=`echo $COIN | sed -e 's/\].*//' -e 's/^\[//' -e 's/ /_/g' -e 's/-/_/g' | tr '[:lower:]' '[:upper:]'`
-  # Should only have digits, upper-case numbers and _ at this point
-  if [[ ! "${COIN}" =~ ^[0-9A-Z_]+$ ]]; then
-    continue
+  
+  # If still duplicate, add the ID to make it unique
+  if [[ -n "${SEEN_CONST[$CONST_NAME]}" ]]; then
+    CONST_NAME="${COIN}_${ID}"
   fi
-
-  # Valid variables must start with A-Z...
-  if [[ "${COIN}" =~ ^[A-Z] ]]; then
-    echo "${COIN} = uint32(${ID})" >>${OUTPUT}
-  fi
-done < <(wget -q -O - https://raw.githubusercontent.com/satoshilabs/slips/master/slip-0044.md)
+  
+  # Mark this constant name as used
+  SEEN_CONST[$CONST_NAME]=1
+  
+  echo "${CONST_NAME} = uint32(${ID})" >>${OUTPUT}
+done < <(wget -q -O - https://raw.githubusercontent.com/satoshilabs/slips/master/slip-0044.md | \
+awk -F'|' '/^\| *[0-9]+ *\|/ {
+  # Extract and trim fields
+  id = $2; gsub(/[^0-9]/, "", id)
+  symbol = $4; gsub(/^ +| +$/, "", symbol); gsub(/[^A-Za-z0-9]/, "", symbol); symbol = toupper(symbol)
+  coin = $5; gsub(/^ +| +$/, "", coin); gsub(/\].*/, "", coin); gsub(/^\[/, "", coin); gsub(/[ -]/, "_", coin); coin = toupper(coin)
+  # Skip if coin has invalid characters
+  if (coin !~ /^[0-9A-Z_]+$/) next
+  # Skip if coin does not start with A-Z
+  if (coin !~ /^[A-Z]/) next
+  print id "|" symbol "|" coin
+}')
 
 cat >>${OUTPUT} <<EOEND
 )
